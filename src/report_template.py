@@ -1,28 +1,18 @@
 """Render the weekly opportunity report as an HTML email."""
 
+from src import email_theme as theme
+from src.opportunities import STALE_THRESHOLD_DAYS
 
-def _format_amount(amount) -> str:
-    if amount is None:
-        return "N/A"
-    return f"${amount:,.0f}"
-
-
-def _format_date(date_str) -> str:
-    if not date_str:
-        return "N/A"
-    return date_str[:10]
-
-
-def _get_nested(record: dict, *keys, default=""):
-    """Safely traverse nested dicts (e.g. Owner.Name from SOQL relationship queries)."""
-    val = record
-    for key in keys:
-        if not isinstance(val, dict):
-            return default
-        val = val.get(key)
-        if val is None:
-            return default
-    return val
+COLUMNS = [
+    {"label": "Opportunity"},
+    {"label": "Account"},
+    {"label": "Email"},
+    {"label": "Language"},
+    {"label": "Stage"},
+    {"label": "Amount", "align": "right"},
+    {"label": "Last touch"},
+    {"label": "Touches", "align": "center"},
+]
 
 
 def render_report(
@@ -33,149 +23,96 @@ def render_report(
 ) -> tuple[str, str]:
     """Return (subject, html_body) for a personalized report email."""
     stale = [o for o in opportunities if o.get("_is_stale")]
-    active = [o for o in opportunities if not o.get("_is_stale")]
     count = len(opportunities)
     subject = f"Weekly Opportunity Report - {report_date} ({count} opportunities)"
 
-    if not opportunities:
-        html = _render_empty(report_date, owner_name)
-    else:
-        html = _render_full(stale, active, report_date, instance_url, owner_name)
+    if stale:
+        subject += f" — {len(stale)} need attention"
 
+    html = theme.render_shell(
+        title="Weekly Opportunity Report",
+        subtitle=f"Your open opportunities · {report_date}",
+        body_html=_render_body(opportunities, stale, instance_url, owner_name),
+        footer_note=(
+            "You received this automated weekly report because you are the owner "
+            "of the listed opportunities. Contact your administrator if you wish "
+            "to unsubscribe."
+        ),
+    )
     return subject, html
 
 
-def _render_empty(report_date: str, owner_name: str) -> str:
-    return f"""\
-<div style="font-family: Arial, sans-serif; max-width: 700px; margin: 0 auto;">
-  <h2 style="color: #333;">Weekly Opportunity Activity Report</h2>
-  <p style="color: #666;">Generated: {report_date}</p>
-  <p style="color: #555;">Hi {owner_name},</p>
-  {_report_scope()}
-  <div style="background: #f0f7ff; border: 1px solid #cce0ff; border-radius: 6px;
-              padding: 20px; text-align: center; margin: 20px 0;">
-    <p style="color: #555; font-size: 16px; margin: 0;">
-      You have no open opportunities with human activity this week.
-    </p>
-  </div>
-  {_footer()}
-</div>"""
-
-
-def _render_full(
+def _render_body(
+    opportunities: list[dict],
     stale: list[dict],
-    active: list[dict],
-    report_date: str,
     instance_url: str,
     owner_name: str,
 ) -> str:
-    total = len(stale) + len(active)
-    sections = []
+    greeting = (
+        f'<p style="font-family:{theme.FONT};color:{theme.INK_SECONDARY};'
+        f'font-size:14px;margin:0 0 14px;">Hi {owner_name},</p>'
+    )
+    scope = theme.scope_note(
+        "Covers all of your open opportunities created in the past 6 months "
+        "(TVG opportunities excluded). Touch counts reflect human interactions "
+        "(tasks) only — automated system activity is excluded."
+    )
 
+    if not opportunities:
+        return greeting + scope + theme.empty_state(
+            "You have no open opportunities from the past 6 months. Nothing to follow up this week."
+        )
+
+    active = [o for o in opportunities if not o.get("_is_stale")]
+    pipeline = sum(o.get("Amount") or 0 for o in opportunities)
+
+    kpis = theme.kpi_row([
+        {"label": "Open opportunities", "value": len(opportunities)},
+        {"label": "Needs attention", "value": len(stale), "tone": "serious" if stale else "good"},
+        {"label": "Pipeline value", "value": theme.format_amount_compact(pipeline)},
+        {"label": "Human touches", "value": sum(o.get("_touch_count", 0) for o in opportunities)},
+    ])
+
+    sections = []
     if stale:
-        sections.append(_render_section(
-            stale, instance_url,
-            title="Needs Attention — No activity in 2+ months",
-            title_color="#c0392b",
-            header_bg="#c0392b",
+        sections.append(theme.section_heading(
+            "Needs attention", len(stale), tone="serious",
         ))
+        sections.append(theme.scope_note(
+            f"No human touch in the last {STALE_THRESHOLD_DAYS} days — or never touched."
+        ))
+        sections.append(theme.render_table(COLUMNS, [
+            _row(o, instance_url, tint=True) for o in stale
+        ], header_bg=theme.SERIOUS))
 
     if active:
-        sections.append(_render_section(
-            active, instance_url,
-            title="Active Opportunities",
-            title_color="#333",
-            header_bg="#34495e",
-        ))
+        sections.append(theme.section_heading("Active opportunities", len(active)))
+        sections.append(theme.render_table(COLUMNS, [
+            _row(o, instance_url) for o in active
+        ]))
 
-    sections_html = "\n".join(sections)
-
-    return f"""\
-<div style="font-family: Arial, sans-serif; max-width: 900px; margin: 0 auto;">
-  <h2 style="color: #333;">Weekly Opportunity Activity Report</h2>
-  <p style="color: #666;">Generated: {report_date}</p>
-  <p style="color: #555;">Hi {owner_name},</p>
-  {_report_scope()}
-  <p style="color: #555; font-size: 14px; margin-bottom: 16px;">
-    You have <strong>{total}</strong> open opportunit{"y" if total == 1 else "ies"} with human activity.
-    {f'<span style="color: #c0392b; font-weight: bold;">{len(stale)} need{"s" if len(stale) == 1 else ""} attention.</span>' if stale else ''}
-  </p>
-{sections_html}
-  {_footer()}
-</div>"""
+    return greeting + scope + kpis + "\n".join(sections)
 
 
-def _render_section(
-    opportunities: list[dict],
-    instance_url: str,
-    title: str,
-    title_color: str,
-    header_bg: str,
-) -> str:
-    rows = []
-    for i, opp in enumerate(opportunities):
-        bg = "#f9f9f9" if i % 2 == 0 else "#ffffff"
-        opp_url = f"{instance_url}/lightning/r/Opportunity/{opp['Id']}/view"
-        name = opp.get("Name", "—")
-        account = _get_nested(opp, "Account", "Name") or "—"
-        email = _get_nested(opp, "Account", "PersonEmail") or "—"
-        language = _get_nested(opp, "Account", "Primary_Language__pc") or "—"
-        stage = opp.get("StageName", "—")
-        amount = _format_amount(opp.get("Amount"))
-        last_touched = opp.get("_last_touched", "N/A")
-        touches = opp.get("_touch_count", 0)
-        touch_style = "font-weight: bold; color: #d35400;" if touches >= 5 else ""
-
-        rows.append(f"""\
-    <tr style="background: {bg};">
-      <td style="padding: 8px 12px; border-bottom: 1px solid #eee;">
-        <a href="{opp_url}" style="color: #2a6496; text-decoration: none;">{name}</a>
-      </td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #eee;">{account}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #eee;">{email}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #eee;">{language}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #eee;">{stage}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #eee; text-align: right;">{amount}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #eee;">{last_touched}</td>
-      <td style="padding: 8px 12px; border-bottom: 1px solid #eee; text-align: center;{touch_style}">{touches}</td>
-    </tr>""")
-
-    rows_html = "\n".join(rows)
-
-    count = len(opportunities)
-
-    return f"""\
-  <h3 style="color: {title_color}; margin-top: 24px;">{title} ({count})</h3>
-  <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-    <thead>
-      <tr style="background: {header_bg}; color: #fff;">
-        <th style="padding: 10px 12px; text-align: left;">Opportunity</th>
-        <th style="padding: 10px 12px; text-align: left;">Account</th>
-        <th style="padding: 10px 12px; text-align: left;">Email</th>
-        <th style="padding: 10px 12px; text-align: left;">Language</th>
-        <th style="padding: 10px 12px; text-align: left;">Stage</th>
-        <th style="padding: 10px 12px; text-align: right;">Amount</th>
-        <th style="padding: 10px 12px; text-align: left;">Last Touched</th>
-        <th style="padding: 10px 12px; text-align: center;">Touches</th>
-      </tr>
-    </thead>
-    <tbody>
-{rows_html}
-    </tbody>
-  </table>"""
-
-
-def _report_scope() -> str:
-    return """\
-<p style="color: #888; font-size: 13px; font-style: italic; margin-bottom: 16px;">
-    This automated weekly report shows all open opportunities created in the past 6 months (TVG opportunities are excluded).
-    Touch counts reflect human interactions (tasks) only — automated system activity is excluded.
-  </p>"""
-
-
-def _footer() -> str:
-    return """\
-<p style="color: #999; font-size: 12px; margin-top: 24px; border-top: 1px solid #eee; padding-top: 12px;">
-    You received this report because you are the owner of the listed opportunities.
-    Contact your administrator if you wish to unsubscribe.
-  </p>"""
+def _row(opp: dict, instance_url: str, tint: bool = False) -> dict:
+    touches = opp.get("_touch_count", 0)
+    last_touched = opp.get("_last_touched")
+    if last_touched == "Never":
+        last_touched = None
+    return {
+        "cells": [
+            theme.opp_link(instance_url, opp.get("Id", ""), opp.get("Name", "—")),
+            theme.get_nested(opp, "Account", "Name") or "—",
+            theme.get_nested(opp, "Account", "PersonEmail") or "—",
+            theme.get_nested(opp, "Account", "Primary_Language__pc") or "—",
+            opp.get("StageName", "—"),
+            theme.format_amount(opp.get("Amount")),
+            theme.recency_cell(
+                last_touched,
+                serious_after=STALE_THRESHOLD_DAYS,
+                warning_after=STALE_THRESHOLD_DAYS // 2,
+            ),
+            f"<strong>{touches}</strong>" if touches >= 5 else str(touches),
+        ],
+        "bg": theme.SERIOUS_TINT if tint else None,
+    }

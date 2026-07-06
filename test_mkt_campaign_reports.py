@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Send test MKT Campaign reports with dummy data — no Salesforce connection needed.
+"""Preview or test-send the report emails with dummy data — no Salesforce needed.
 
 Usage:
-    python test_mkt_campaign_reports.py --email you@example.com
+    python test_mkt_campaign_reports.py --email you@example.com          # send all
     python test_mkt_campaign_reports.py --email you@example.com --report individual
-    python test_mkt_campaign_reports.py --email you@example.com --report overview
+    python test_mkt_campaign_reports.py --html-out /tmp/previews         # render to files
 """
 
 import argparse
+import os
 from datetime import date, timedelta
 
 from dotenv import load_dotenv
@@ -17,6 +18,7 @@ load_dotenv()
 from src import email_sender
 from send_mkt_campaign_report import render_individual_report
 from send_mkt_campaign_overview import render_overview_report
+from src.report_template import render_report as render_weekly_report
 
 INSTANCE_URL = "https://thevinesofmendoza2.lightning.force.com"
 
@@ -35,6 +37,8 @@ ACCOUNTS = [
     "Rioja International", "Barossa Investments", "Douro Heritage",
     "Stellenbosch Trust", "Willamette Corp", "Champagne Collective",
 ]
+
+LANGUAGES = ["English", "Spanish", "Portuguese"]
 
 
 def _fake_date(days_ago: int) -> str:
@@ -94,46 +98,86 @@ def generate_dummy_opps() -> list[dict]:
     return opps
 
 
-def send_individual_test(email: str, opps: list[dict], cc: list[str] | None = None):
-    """Send an individual report as if the recipient is Bryan."""
+def generate_dummy_weekly_opps() -> list[dict]:
+    """Dummy data shaped like src.opportunities output (weekly report)."""
+    scenarios = [
+        # (stage, amount, touches, last_touched_days_ago)  — None = never touched
+        ("Deep Discovery", 85000, 6, 3),
+        ("Awaiting Demo", 60000, 4, 10),
+        ("Formal Proposal", 120000, 9, 1),
+        ("Deep Discovery", 55000, 2, 35),
+        ("Negotiation", 95000, 12, 5),
+        ("Deep Discovery", 60000, 1, 70),   # stale
+        ("Awaiting Demo", 75000, 0, None),  # never touched
+    ]
+    opps = []
+    for i, (stage, amount, touches, touched_ago) in enumerate(scenarios, 1):
+        account = ACCOUNTS[i % len(ACCOUNTS)]
+        opps.append({
+            "Id": f"006FAKEW{i:03d}000TEST",
+            "Name": f"{account} — Residence",
+            "StageName": stage,
+            "Amount": amount,
+            "Owner": {"Name": "Bryan Gilligan", "Email": "bryan@example.com"},
+            "Account": {
+                "Name": account,
+                "PersonEmail": f"contact{i}@example.com",
+                "Primary_Language__pc": LANGUAGES[i % len(LANGUAGES)],
+            },
+            "_touch_count": touches,
+            "_last_touched": _fake_date(touched_ago) if touched_ago is not None else "Never",
+            "_is_stale": touched_ago is None or touched_ago > 60,
+        })
+    opps.sort(key=lambda o: (not o["_is_stale"], -o["_touch_count"]))
+    return opps
+
+
+def _render_all() -> dict[str, tuple[str, str]]:
+    """Render every report with dummy data. Returns {key: (subject, html)}."""
+    opps = generate_dummy_opps()
     bryan_opps = [o for o in opps if o["Owner"]["Name"] == "Bryan Gilligan"]
-    subject, html = render_individual_report(bryan_opps, INSTANCE_URL, "Bryan")
-    subject = f"[TEST] {subject}"
-    print(f"Sending individual report ({len(bryan_opps)} opps) to {email}...")
-    email_sender.send_report(subject, html, [email], cc=cc)
+    weekly_opps = generate_dummy_weekly_opps()
+    today = date.today().strftime("%B %d, %Y")
 
-
-def send_overview_test(email: str, opps: list[dict], cc: list[str] | None = None):
-    """Send the management overview."""
-    subject, html = render_overview_report(opps, INSTANCE_URL)
-    subject = f"[TEST] {subject}"
-    print(f"Sending overview report ({len(opps)} opps) to {email}...")
-    email_sender.send_report(subject, html, [email], cc=cc)
+    return {
+        "individual": render_individual_report(bryan_opps, INSTANCE_URL, "Bryan"),
+        "overview": render_overview_report(opps, INSTANCE_URL),
+        "weekly": render_weekly_report(weekly_opps, today, INSTANCE_URL, "Bryan"),
+    }
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Send test MKT Campaign reports with dummy data (no SF needed)"
+        description="Preview or test-send report emails with dummy data (no SF needed)"
     )
-    parser.add_argument("--email", required=True, help="Recipient email address")
+    parser.add_argument("--email", help="Recipient email address (test send)")
     parser.add_argument("--cc", nargs="+", help="CC email address(es)")
+    parser.add_argument("--html-out", help="Write rendered HTML to this directory instead of sending")
     parser.add_argument(
         "--report",
-        choices=["individual", "overview", "both"],
-        default="both",
-        help="Which report to send (default: both)",
+        choices=["individual", "overview", "weekly", "all"],
+        default="all",
+        help="Which report to render (default: all)",
     )
     args = parser.parse_args()
 
-    cc = args.cc or []
-    opps = generate_dummy_opps()
-    print(f"Generated {len(opps)} dummy opportunities")
+    if not args.email and not args.html_out:
+        parser.error("provide --email (to send) and/or --html-out (to write files)")
 
-    if args.report in ("individual", "both"):
-        send_individual_test(args.email, opps, cc=cc or None)
+    rendered = _render_all()
+    if args.report != "all":
+        rendered = {args.report: rendered[args.report]}
 
-    if args.report in ("overview", "both"):
-        send_overview_test(args.email, opps, cc=cc or None)
+    for key, (subject, html) in rendered.items():
+        if args.html_out:
+            os.makedirs(args.html_out, exist_ok=True)
+            path = os.path.join(args.html_out, f"{key}.html")
+            with open(path, "w") as f:
+                f.write(html)
+            print(f"Wrote {key} report to {path}")
+        if args.email:
+            print(f"Sending {key} report to {args.email}...")
+            email_sender.send_report(f"[TEST] {subject}", html, [args.email], cc=args.cc or None)
 
     print("Done!")
 

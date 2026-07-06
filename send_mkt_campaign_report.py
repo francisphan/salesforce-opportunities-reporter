@@ -12,135 +12,23 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from src import sf_client, email_sender
+from src import email_theme as theme
+from src.mkt_campaign import fetch_mkt_campaign_data
 
-# License types that indicate automated/non-human users
-NON_HUMAN_LICENSES = {
-    "Salesforce Integration",
-    "Salesforce API Only System Integrations",
-    "Identity",
-    "Automated Process",
-}
+STALE_DAYS = 7
 
-NON_HUMAN_USERNAMES = {
-    "Automated Process",
-}
-
-BATCH_SIZE = 200
-
-SERVICE_TYPE = "TVOM Vineyards"
-LEAD_SOURCE = "Internal - MKT Campaign"
-CAMPAIGN_START = "2026-03-31T00:00:00Z"
-
-OPPS_SOQL = f"""
-    SELECT Id, Name, StageName, Amount, OwnerId, Owner.Name, Owner.Email,
-           AccountId, Account.Name, LeadSource, LastActivityDate, CreatedDate
-    FROM Opportunity
-    WHERE IsClosed = false AND Service__c = '{SERVICE_TYPE}'
-      AND LeadSource = '{LEAD_SOURCE}'
-      AND CreatedDate >= {CAMPAIGN_START}
-      AND (NOT Name LIKE '%Test%')
-    ORDER BY Owner.Name, StageName
-"""
-
-TASKS_SOQL_TEMPLATE = """
-    SELECT Id, WhatId, CreatedById, CreatedDate
-    FROM Task
-    WHERE WhatId IN ({ids})
-"""
-
-USERS_SOQL_TEMPLATE = """
-    SELECT Id, Name, Profile.UserLicense.Name
-    FROM User
-    WHERE Id IN ({ids})
-"""
+COLUMNS = [
+    {"label": "Opportunity"},
+    {"label": "Account"},
+    {"label": "Stage"},
+    {"label": "Amount", "align": "right"},
+    {"label": "Created"},
+    {"label": "Last activity"},
+    {"label": "Touches", "align": "center"},
+]
 
 
-def _ids_csv(ids: list[str]) -> str:
-    return ",".join(f"'{id_}'" for id_ in ids)
-
-
-def _batch_ids(ids: list[str]) -> list[list[str]]:
-    return [ids[i:i + BATCH_SIZE] for i in range(0, len(ids), BATCH_SIZE)]
-
-
-def _query_batched(sf_holder: list, template: str, ids: list[str]) -> list[dict]:
-    results = []
-    for batch in _batch_ids(ids):
-        soql = template.format(ids=_ids_csv(batch))
-        results.extend(sf_client.query(sf_holder, soql))
-    return results
-
-
-def _get_human_user_ids(sf_holder: list, user_ids: list[str]) -> set[str]:
-    users = _query_batched(sf_holder, USERS_SOQL_TEMPLATE, user_ids)
-    human_ids = set()
-    for user in users:
-        name = user.get("Name", "")
-        if name in NON_HUMAN_USERNAMES:
-            continue
-        profile = user.get("Profile")
-        if profile:
-            user_license = profile.get("UserLicense")
-            if user_license:
-                license_name = user_license.get("Name", "")
-                if license_name in NON_HUMAN_LICENSES:
-                    continue
-        human_ids.add(user["Id"])
-    return human_ids
-
-
-def fetch_mkt_campaign_data(sf_holder: list) -> tuple[list[dict], dict[str, int]]:
-    """Fetch MKT Campaign opps and return (opps, touch_counts)."""
-    opps = sf_client.query(sf_holder, OPPS_SOQL)
-    if not opps:
-        return [], {}
-
-    opp_ids = [o["Id"] for o in opps]
-
-    # Get Tasks linked to these opps
-    tasks = _query_batched(sf_holder, TASKS_SOQL_TEMPLATE, opp_ids)
-
-    # Filter to human-created tasks
-    all_user_ids = {t["CreatedById"] for t in tasks}
-    human_ids = _get_human_user_ids(sf_holder, list(all_user_ids)) if all_user_ids else set()
-
-    # Count human touches per opportunity
-    touch_counts = defaultdict(int)
-    for t in tasks:
-        if t["CreatedById"] in human_ids:
-            touch_counts[t["WhatId"]] += 1
-
-    # Enrich opps with touch counts
-    for opp in opps:
-        opp["_touch_count"] = touch_counts.get(opp["Id"], 0)
-
-    return opps, dict(touch_counts)
-
-
-def _format_amount(amount) -> str:
-    if amount is None:
-        return "—"
-    return f"${amount:,.0f}"
-
-
-def _format_date(dt_str) -> str:
-    if not dt_str:
-        return "—"
-    return dt_str[:10]
-
-
-def _get_nested(record: dict, *keys, default=""):
-    val = record
-    for key in keys:
-        if not isinstance(val, dict):
-            return default
-        val = val.get(key)
-        if val is None:
-            return default
-    return val
-
-
-def _is_stale(opp: dict, days: int = 7) -> bool:
+def _is_stale(opp: dict, days: int = STALE_DAYS) -> bool:
     """True if last activity is > days ago or has no activity."""
     last_activity = opp.get("LastActivityDate")
     if not last_activity:
@@ -152,54 +40,23 @@ def _is_stale(opp: dict, days: int = 7) -> bool:
         return True
 
 
-def _render_opp_table(opps: list[dict], instance_url: str, header_bg: str) -> str:
-    if not opps:
-        return ""
-
-    rows = []
-    for i, opp in enumerate(opps):
-        bg = "#f9f9f9" if i % 2 == 0 else "#ffffff"
-        opp_url = f"{instance_url}/lightning/r/Opportunity/{opp['Id']}/view"
-        name = opp.get("Name", "—")
-        account = _get_nested(opp, "Account", "Name") or "—"
-        stage = opp.get("StageName", "—")
-        amount = _format_amount(opp.get("Amount"))
-        created = _format_date(opp.get("CreatedDate"))
-        last_activity = _format_date(opp.get("LastActivityDate"))
-        touches = opp.get("_touch_count", 0)
-
-        rows.append(f"""\
-      <tr style="background:{bg};">
-        <td style="padding:8px 12px;border-bottom:1px solid #eee;">
-          <a href="{opp_url}" style="color:#722F37;text-decoration:none;font-weight:500;">{name}</a>
-        </td>
-        <td style="padding:8px 12px;border-bottom:1px solid #eee;">{account}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #eee;">{stage}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:right;">{amount}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #eee;">{created}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #eee;">{last_activity}</td>
-        <td style="padding:8px 12px;border-bottom:1px solid #eee;text-align:center;">{touches}</td>
-      </tr>""")
-
-    rows_html = "\n".join(rows)
-
-    return f"""\
-    <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:24px;">
-      <thead>
-        <tr style="background:{header_bg};color:#fff;">
-          <th style="padding:10px 12px;text-align:left;">Opportunity</th>
-          <th style="padding:10px 12px;text-align:left;">Account</th>
-          <th style="padding:10px 12px;text-align:left;">Stage</th>
-          <th style="padding:10px 12px;text-align:right;">Amount</th>
-          <th style="padding:10px 12px;text-align:left;">Created</th>
-          <th style="padding:10px 12px;text-align:left;">Last Activity</th>
-          <th style="padding:10px 12px;text-align:center;">Touches</th>
-        </tr>
-      </thead>
-      <tbody>
-{rows_html}
-      </tbody>
-    </table>"""
+def _row(opp: dict, instance_url: str, tint: bool = False) -> dict:
+    return {
+        "cells": [
+            theme.opp_link(instance_url, opp.get("Id", ""), opp.get("Name", "—")),
+            theme.get_nested(opp, "Account", "Name") or "—",
+            opp.get("StageName", "—"),
+            theme.format_amount(opp.get("Amount")),
+            theme.format_date(opp.get("CreatedDate")),
+            theme.recency_cell(
+                opp.get("LastActivityDate"),
+                serious_after=STALE_DAYS,
+                warning_after=5,
+            ),
+            str(opp.get("_touch_count", 0)),
+        ],
+        "bg": theme.SERIOUS_TINT if tint else None,
+    }
 
 
 def render_individual_report(opps: list[dict], instance_url: str, owner_name: str) -> tuple[str, str]:
@@ -207,46 +64,46 @@ def render_individual_report(opps: list[dict], instance_url: str, owner_name: st
     today = date.today().strftime("%B %d, %Y")
     stale = [o for o in opps if _is_stale(o)]
     subject = f"MKT Campaign Follow-Up — {today} ({len(opps)} opportunities)"
-
-    all_table = _render_opp_table(opps, instance_url, header_bg="#722F37")
-
-    stale_section = ""
     if stale:
-        stale_section = f"""\
-    <div style="margin-top:8px;padding:16px 20px;background:#fff8f0;border-left:4px solid #e67e22;border-radius:0 4px 4px 0;margin-bottom:16px;">
-      <p style="margin:0 0 12px;color:#555;font-size:14px;">
-        Below are the <strong style="color:#c0392b;">{len(stale)}</strong> opportunit{"y" if len(stale) == 1 else "ies"} with no activity in the last 7 days:
-      </p>
-    </div>
-{_render_opp_table(stale, instance_url, header_bg="#c0392b")}"""
+        subject += f" — {len(stale)} need follow-up"
 
-    html = f"""\
-<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"></head>
-<body style="margin:0;padding:0;background:#f5f5f5;">
-<div style="font-family:'Segoe UI',Arial,sans-serif;max-width:900px;margin:0 auto;background:#fff;">
-  <div style="background:linear-gradient(135deg,#4A0E0E,#722F37);color:#fff;padding:30px 35px;">
-    <h1 style="margin:0 0 5px;font-size:22px;font-weight:600;">MKT Campaign Follow-Up Report</h1>
-    <p style="margin:0;opacity:0.85;font-size:13px;">Generated {today}</p>
-  </div>
-  <div style="padding:25px 35px 35px;">
-    <p style="color:#333;font-size:15px;">Hi {owner_name},</p>
-    <p style="color:#555;font-size:14px;margin-bottom:20px;">
-      Here is the list of your <strong>{len(opps)}</strong> active opportunit{"y" if len(opps) == 1 else "ies"} coming from the marketing campaign.
-    </p>
+    pipeline = sum(o.get("Amount") or 0 for o in opps)
 
-    <h3 style="color:#333;margin:20px 0 12px;font-size:15px;">All Active Opportunities</h3>
-{all_table}
-{stale_section}
-  </div>
-  <div style="padding:20px 35px;background:#f8f9fa;font-size:11px;color:#95a5a6;border-top:1px solid #eee;">
-    This is an automated report. Contact your administrator if you wish to unsubscribe.
-  </div>
-</div>
-</body>
-</html>"""
+    greeting = (
+        f'<p style="font-family:{theme.FONT};color:{theme.INK_SECONDARY};'
+        f'font-size:14px;margin:0 0 14px;">Hi {owner_name},</p>'
+    )
+    scope = theme.scope_note(
+        "Your active opportunities from the marketing campaign. Touch counts "
+        "reflect human interactions (tasks) only."
+    )
 
+    kpis = theme.kpi_row([
+        {"label": "Active opportunities", "value": len(opps)},
+        {"label": "Needs follow-up", "value": len(stale), "tone": "serious" if stale else "good"},
+        {"label": "Pipeline value", "value": theme.format_amount_compact(pipeline)},
+        {"label": "Human touches", "value": sum(o.get("_touch_count", 0) for o in opps)},
+    ])
+
+    sections = []
+    if stale:
+        sections.append(theme.section_heading("Needs follow-up", len(stale), tone="serious"))
+        sections.append(theme.scope_note(
+            f"No activity in the last {STALE_DAYS} days — reach out to these first."
+        ))
+        sections.append(theme.render_table(
+            COLUMNS, [_row(o, instance_url, tint=True) for o in stale],
+            header_bg=theme.SERIOUS,
+        ))
+
+    sections.append(theme.section_heading("All active opportunities", len(opps)))
+    sections.append(theme.render_table(COLUMNS, [_row(o, instance_url) for o in opps]))
+
+    html = theme.render_shell(
+        title="MKT Campaign Follow-Up",
+        subtitle=f"Generated {today}",
+        body_html=greeting + scope + kpis + "\n".join(sections),
+    )
     return subject, html
 
 
@@ -284,7 +141,7 @@ def main():
     # Group by owner email
     opps_by_owner = defaultdict(list)
     for opp in opps:
-        owner_email = _get_nested(opp, "Owner", "Email")
+        owner_email = theme.get_nested(opp, "Owner", "Email")
         if owner_email:
             opps_by_owner[owner_email.lower()].append(opp)
 
@@ -299,7 +156,7 @@ def main():
     sent = 0
     for owner_email in sorted(target_owners):
         owner_opps = opps_by_owner[owner_email]
-        owner_name = _get_nested(owner_opps[0], "Owner", "Name") or "there"
+        owner_name = theme.get_nested(owner_opps[0], "Owner", "Name") or "there"
 
         subject, html = render_individual_report(owner_opps, instance_url, owner_name)
 

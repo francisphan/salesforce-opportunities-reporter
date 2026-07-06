@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Weekly Salesforce Opportunity report — entry point."""
 
+import argparse
 import os
 import sys
 from collections import defaultdict
@@ -26,9 +27,14 @@ def load_cc() -> list[str]:
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Weekly opportunity report")
+    parser.add_argument("--email", help="Override all recipients (for testing)")
+    parser.add_argument("--html-out", help="Write rendered HTML files to this directory instead of sending")
+    args = parser.parse_args()
+
     # Load subscribers
     subscribers = load_subscribers()
-    if not subscribers:
+    if not subscribers and not args.email and not args.html_out:
         print("No subscribers configured (set SUBSCRIBERS env var). Skipping.")
         sys.exit(0)
     print(f"Loaded {len(subscribers)} subscriber(s)")
@@ -43,7 +49,7 @@ def main():
     # Fetch qualifying opportunities
     print("Querying opportunities...")
     opps = opportunities.get_human_touched_opportunities(sf_holder)
-    print(f"Found {len(opps)} opportunities with 2+ human touches")
+    print(f"Found {len(opps)} open opportunities (created in the last 6 months)")
 
     # Group opportunities by owner email
     opps_by_owner = defaultdict(list)
@@ -57,7 +63,8 @@ def main():
     cc = load_cc()
     sent = 0
 
-    for subscriber in subscribers:
+    targets = subscribers or set(opps_by_owner.keys())
+    for subscriber in sorted(targets):
         owner_opps = opps_by_owner.get(subscriber, [])
         owner_name = "there"
         if owner_opps:
@@ -67,11 +74,28 @@ def main():
             owner_opps, today, instance_url, owner_name,
         )
 
-        print(f"Sending {len(owner_opps)} opportunities to {subscriber}...")
-        email_sender.send_report(subject, html, [subscriber], cc=cc)
+        if args.html_out:
+            os.makedirs(args.html_out, exist_ok=True)
+            path = os.path.join(args.html_out, f"weekly_{subscriber.replace('@', '_at_')}.html")
+            with open(path, "w") as f:
+                f.write(html)
+            print(f"Wrote {len(owner_opps)} opportunities for {subscriber} to {path}")
+            continue
+
+        if args.email:
+            recipients = [args.email]
+            subject = f"[TEST for {subscriber}] {subject}"
+            send_cc = []
+        else:
+            recipients = [subscriber]
+            send_cc = cc
+
+        print(f"Sending {len(owner_opps)} opportunities to {', '.join(recipients)}...")
+        email_sender.send_report(subject, html, recipients, cc=send_cc if send_cc else None)
         sent += 1
 
-    print(f"Done. Sent reports to {sent} owner(s).")
+    if not args.html_out:
+        print(f"Done. Sent reports to {sent} owner(s).")
 
 
 if __name__ == "__main__":
