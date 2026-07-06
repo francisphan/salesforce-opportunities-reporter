@@ -2,6 +2,7 @@
 
 import json
 import os
+import sys
 import time
 import http.server
 import urllib.parse
@@ -18,9 +19,29 @@ TOKEN_CACHE = Path(__file__).parent.parent / ".token_cache.json"
 MAX_RETRIES = 3
 RETRY_BACKOFF = 2  # seconds, doubled each retry
 
+HTTP_TIMEOUT = 30  # seconds, for token endpoint calls
+OAUTH_CALLBACK_DEADLINE = 300  # seconds to wait for the browser login
+
+
+def _non_interactive() -> bool:
+    """True when running unattended (CI) — the browser OAuth flow can never complete."""
+    if os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("CI") == "true":
+        return True
+    try:
+        return not sys.stdin.isatty()
+    except Exception:
+        return True
+
 
 def _auth_oauth() -> Salesforce:
     """Authenticate via OAuth 2.0 browser flow (local/interactive use)."""
+    if _non_interactive():
+        raise RuntimeError(
+            "Salesforce refresh token is missing, expired, or revoked, and the "
+            "interactive browser login is unavailable in this environment. "
+            "Run `python3 scripts/sf_login.py` locally, then update the "
+            "SF_REFRESH_TOKEN (and SF_INSTANCE_URL) GitHub secrets."
+        )
     client_id = os.environ["SF_CLIENT_ID"]
     client_secret = os.environ["SF_CLIENT_SECRET"]
     redirect_uri = os.environ.get("SF_REDIRECT_URI", "http://localhost:8400/callback")
@@ -49,6 +70,7 @@ def _auth_oauth() -> Salesforce:
             "client_secret": client_secret,
             "redirect_uri": redirect_uri,
         },
+        timeout=HTTP_TIMEOUT,
     )
     token_resp.raise_for_status()
     data = token_resp.json()
@@ -109,9 +131,15 @@ def _wait_for_callback(redirect_uri: str) -> str:
             pass
 
     with http.server.HTTPServer(("0.0.0.0", port), Handler) as server:
-        server.timeout = 120
+        server.timeout = 5
         print(f"Listening on port {port} for OAuth callback...")
+        deadline = time.monotonic() + OAUTH_CALLBACK_DEADLINE
         while not captured.get("code"):
+            if time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"No OAuth callback received within {OAUTH_CALLBACK_DEADLINE}s. "
+                    "Complete the browser login faster, or re-run and try again."
+                )
             server.handle_request()
 
     return captured["code"]
@@ -154,8 +182,10 @@ def _refresh_oauth_token() -> Salesforce | None:
             "client_id": client_id,
             "client_secret": client_secret,
         },
+        timeout=HTTP_TIMEOUT,
     )
     if not resp.ok:
+        print(f"Salesforce token refresh failed ({resp.status_code}): {resp.text[:300]}")
         return None
 
     data = resp.json()
