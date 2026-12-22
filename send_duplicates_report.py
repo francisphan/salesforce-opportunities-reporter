@@ -16,7 +16,7 @@ ACCOUNT_SOQL = """
 CONTACT_SOQL = """
     SELECT Id, Name, Email, Phone, AccountId, CreatedDate
     FROM Contact
-    WHERE Email != null
+    WHERE Email != null AND IsPersonAccount = false
 """
 
 LEAD_SOQL = """

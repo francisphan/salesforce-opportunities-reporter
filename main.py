@@ -62,6 +62,7 @@ def main():
     today = date.today().strftime("%B %d, %Y")
     cc = load_cc()
     sent = 0
+    failed = 0
 
     targets = subscribers or set(opps_by_owner.keys())
     for subscriber in sorted(targets):
@@ -91,11 +92,19 @@ def main():
             send_cc = cc
 
         print(f"Sending {len(owner_opps)} opportunities to {', '.join(recipients)}...")
-        email_sender.send_report(subject, html, recipients, cc=send_cc if send_cc else None)
+        try:
+            email_sender.send_report(subject, html, recipients, cc=send_cc if send_cc else None)
+        except Exception as e:
+            print(f"Failed to send to {', '.join(recipients)}: {e!r}")
+            failed += 1
+            continue
         sent += 1
 
     if not args.html_out:
         print(f"Done. Sent reports to {sent} owner(s).")
+    if failed:
+        print(f"{failed} report(s) could not be sent.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
