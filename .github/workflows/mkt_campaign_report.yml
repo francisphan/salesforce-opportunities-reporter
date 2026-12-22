@@ -39,6 +39,7 @@ jobs:
         run: python send_mkt_campaign_report.py
 
       - name: Send management overview
+        if: ${{ !cancelled() }}  # Send it even if a rep's report failed
         env:
           SF_CLIENT_ID: ${{ secrets.SF_CLIENT_ID }}
           SF_CLIENT_SECRET: ${{ secrets.SF_CLIENT_SECRET }}

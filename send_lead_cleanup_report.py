@@ -23,7 +23,7 @@ CONTACT_SOQL = """
     SELECT Id, Name, Email, Phone, AccountId, Account.Name,
            CreatedDate, OwnerId, Owner.Name
     FROM Contact
-    WHERE Email != null
+    WHERE Email != null AND IsPersonAccount = false
 """
 
 

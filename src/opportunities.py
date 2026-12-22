@@ -13,7 +13,7 @@ OPEN_OPPS_SOQL = """
            Account.Primary_Language__pc, LastModifiedDate
     FROM Opportunity
     WHERE IsClosed = false
-      AND CreatedDate = LAST_N_MONTHS:6
+      AND CreatedDate >= LAST_N_MONTHS:6
       AND (NOT Name LIKE '%TVG%')
     ORDER BY LastModifiedDate DESC
 """

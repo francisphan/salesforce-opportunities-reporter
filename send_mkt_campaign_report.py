@@ -154,6 +154,7 @@ def main():
         target_owners = subscribers & set(opps_by_owner.keys())
 
     sent = 0
+    failed = 0
     for owner_email in sorted(target_owners):
         owner_opps = opps_by_owner[owner_email]
         owner_name = theme.get_nested(owner_opps[0], "Owner", "Name") or "there"
@@ -169,10 +170,18 @@ def main():
             send_cc = cc
 
         print(f"Sending {len(owner_opps)} opps report for {owner_name} to {', '.join(recipients)}...")
-        email_sender.send_report(subject, html, recipients, cc=send_cc if send_cc else None)
+        try:
+            email_sender.send_report(subject, html, recipients, cc=send_cc if send_cc else None)
+        except Exception as e:
+            print(f"Failed to send to {', '.join(recipients)}: {e!r}")
+            failed += 1
+            continue
         sent += 1
 
     print(f"Done. Sent {sent} individual report(s).")
+    if failed:
+        print(f"{failed} report(s) could not be sent.")
+        sys.exit(1)
 
 
 if __name__ == "__main__":
