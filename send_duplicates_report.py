@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import date
 
 from src import sf_client, email_sender
+from src import email_theme as theme
 
 # ── SOQL queries per object ──
 
@@ -113,6 +114,8 @@ def build_report_html(object_results, cross_overlaps, instance_url):
     object_results: list of (label, api_name, email_field, display_fields, duplicates_dict, total_queried)
     cross_overlaps: dict of {email: [object_labels]}
     """
+    object_results = theme.escape_values(object_results)
+    cross_overlaps = theme.escape_values(cross_overlaps)
     today = date.today().strftime("%B %d, %Y")
 
     # Summary stats
@@ -407,7 +410,7 @@ def main():
     subject = f"Duplicate Records Report — {today} ({total_groups:,} duplicate groups)"
     recipients = ["francis.phan@vinesofmendoza.com"]
 
-    print(f"Sending to {', '.join(recipients)}...")
+    print(f"Sending to {len(recipients)} recipient(s)...")
     email_sender.send_report(subject, html, recipients)
     print("Done!")
 

@@ -184,6 +184,7 @@ def _render_stale_detail(opps: list[dict], instance_url: str) -> str:
 
 def render_overview_report(opps: list[dict], instance_url: str = "") -> tuple[str, str]:
     """Render management overview HTML email. Returns (subject, html)."""
+    opps = theme.escape_values(opps)
     today = date.today().strftime("%B %d, %Y")
 
     total_opps = len(opps)
@@ -263,7 +264,7 @@ def main():
     else:
         recipients = managers
 
-    print(f"Sending overview to {', '.join(recipients)}...")
+    print(f"Sending overview to {len(recipients)} recipient(s)...")
     email_sender.send_report(subject, html, recipients)
     print("Done. Overview report sent.")
 

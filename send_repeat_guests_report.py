@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import date
 
 from src import sf_client, email_sender
+from src import email_theme as theme
 
 BATCH_SIZE = 200
 
@@ -124,6 +125,8 @@ def _opp_stage_color(stage, is_won, is_closed):
 
 def build_report_html(guests_with_opps, guests_without_opps, instance_url):
     """Build HTML email for the repeat guests report."""
+    guests_with_opps = theme.escape_values(guests_with_opps)
+    guests_without_opps = theme.escape_values(guests_without_opps)
     total = len(guests_with_opps) + len(guests_without_opps)
     today = date.today().strftime("%B %d, %Y")
 
@@ -371,7 +374,7 @@ def main():
     subject = f"Repeat Guest Report — {today} ({len(repeat_guests)} guests)"
     recipients = ["francis.phan@vinesofmendoza.com"]
 
-    print(f"Sending to {', '.join(recipients)}...")
+    print(f"Sending to {len(recipients)} recipient(s)...")
     email_sender.send_report(subject, html, recipients)
     print("Done!")
 

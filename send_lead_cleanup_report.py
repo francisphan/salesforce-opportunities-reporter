@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime
 
 from src import sf_client, email_sender
+from src import email_theme as theme
 
 LEAD_SOQL = """
     SELECT Id, Name, Email, Company, Phone, Status, LeadSource,
@@ -68,6 +69,8 @@ def build_report_html(matches, lead_only_dupes, instance_url):
     matches: list of dicts with lead info + matching account/contact info
     lead_only_dupes: list of (email, [leads]) for leads that are dupes of each other but have no Account/Contact match
     """
+    matches = theme.escape_values(matches)
+    lead_only_dupes = theme.escape_values(lead_only_dupes)
     today = date.today().strftime("%B %d, %Y")
 
     # Categorise matches
@@ -376,7 +379,7 @@ def main():
     subject = f"Lead Cleanup Report — {today} ({len(matches):,} leads with existing Account/Contact)"
     recipients = ["francis.phan@vinesofmendoza.com"]
 
-    print(f"Sending to {', '.join(recipients)}...")
+    print(f"Sending to {len(recipients)} recipient(s)...")
     email_sender.send_report(subject, html, recipients)
     print("Done!")
 
