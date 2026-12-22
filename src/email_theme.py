@@ -5,6 +5,7 @@ Gmail and Outlook (no flexbox, no external CSS).
 """
 
 from datetime import datetime, timezone
+from html import escape
 
 # ── Brand tokens ─────────────────────────────────────────────────────────────
 BURGUNDY_DARK = "#4A0E0E"
@@ -86,6 +87,20 @@ def get_nested(record: dict, *keys, default=""):
         if val is None:
             return default
     return val
+
+
+def escape_values(data):
+    """Copy of Salesforce data (records, lists, dicts keyed by email) with all text HTML-escaped.
+
+    Renderers call this once on what they are given, so cells can be built as plain f-strings.
+    """
+    if isinstance(data, str):
+        return escape(data)
+    if isinstance(data, dict):
+        return {escape_values(k): escape_values(v) for k, v in data.items()}
+    if isinstance(data, (list, tuple)):
+        return [escape_values(v) for v in data]
+    return data
 
 
 def opp_link(instance_url: str, opp_id: str, name: str) -> str:

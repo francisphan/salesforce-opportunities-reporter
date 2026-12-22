@@ -25,7 +25,7 @@ CAMPAIGN_START = "2026-03-31T00:00:00Z"
 CAMPAIGN_END = "2027-01-01T00:00:00Z"
 
 FIND_UNTAGGED_SOQL = f"""
-    SELECT Id, Name, StageName, Owner.Name, CreatedDate
+    SELECT Id, StageName
     FROM Opportunity
     WHERE Service__c = 'TVOM Vineyards'
       AND CampaignId = null
@@ -51,9 +51,9 @@ def main():
         print("Nothing to tag.")
         return
 
+    # Run output is not private: list records by Id, without customer or rep names
     for opp in opps:
-        owner = (opp.get("Owner") or {}).get("Name", "?")
-        print(f"  {opp['Name']:50s}  {opp['StageName']:20s}  {owner}")
+        print(f"  {opp['Id']:18s}  {opp['StageName']}")
 
     if dry_run:
         print(f"\nDRY RUN — would tag {len(opps)} opportunities with PV Campaign 2026")
@@ -66,7 +66,7 @@ def main():
             sf.Opportunity.update(opp["Id"], {"CampaignId": PV_CAMPAIGN_ID})
             tagged += 1
         except Exception as e:
-            print(f"  ERROR tagging {opp['Name']}: {e}")
+            print(f"  ERROR tagging {opp['Id']}: {type(e).__name__} {getattr(e, 'status', '')}")
 
     print(f"Done. Tagged {tagged}/{len(opps)} opportunities.")
 

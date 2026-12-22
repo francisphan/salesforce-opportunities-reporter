@@ -65,7 +65,7 @@ def main():
     failed = 0
 
     targets = subscribers or set(opps_by_owner.keys())
-    for subscriber in sorted(targets):
+    for n, subscriber in enumerate(sorted(targets), 1):
         owner_opps = opps_by_owner.get(subscriber, [])
         owner_name = "there"
         if owner_opps:
@@ -80,7 +80,7 @@ def main():
             path = os.path.join(args.html_out, f"weekly_{subscriber.replace('@', '_at_')}.html")
             with open(path, "w") as f:
                 f.write(html)
-            print(f"Wrote {len(owner_opps)} opportunities for {subscriber} to {path}")
+            print(f"Wrote {len(owner_opps)} opportunities to {args.html_out}")
             continue
 
         if args.email:
@@ -91,11 +91,12 @@ def main():
             recipients = [subscriber]
             send_cc = cc
 
-        print(f"Sending {len(owner_opps)} opportunities to {', '.join(recipients)}...")
+        print(f"Sending {len(owner_opps)} opportunities, report {n} of {len(targets)}...")
         try:
             email_sender.send_report(subject, html, recipients, cc=send_cc if send_cc else None)
         except Exception as e:
-            print(f"Failed to send to {', '.join(recipients)}: {e!r}")
+            # Run output is not private: leave out addresses and the error text, which can hold them
+            print(f"Failed to send report {n} of {len(targets)}: {type(e).__name__} {getattr(e, 'status_code', '')}")
             failed += 1
             continue
         sent += 1

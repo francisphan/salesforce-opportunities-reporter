@@ -4,6 +4,7 @@ from collections import Counter, defaultdict
 from datetime import date, datetime
 
 from src import sf_client, email_sender
+from src import email_theme as theme
 
 CONTACT_SOQL = """
     SELECT Id, Name, Email, Phone, AccountId, Account.Name,
@@ -109,6 +110,9 @@ def build_report_html(same_account, cross_account, partial_account,
     acr_index: {contact_id: [indirect ACR records]}
     opp_counts: {account_id: opportunity_count}
     """
+    same_account = theme.escape_values(same_account)
+    cross_account = theme.escape_values(cross_account)
+    partial_account = theme.escape_values(partial_account)
     today = date.today().strftime("%B %d, %Y")
     total_groups = len(same_account) + len(cross_account) + len(partial_account)
     total_excess = (
@@ -478,7 +482,7 @@ def main():
     subject = f"Contact Cleanup Report — {today} ({total:,} duplicate groups)"
     recipients = ["francis.phan@vinesofmendoza.com"]
 
-    print(f"Sending to {', '.join(recipients)}...")
+    print(f"Sending to {len(recipients)} recipient(s)...")
     email_sender.send_report(subject, html, recipients)
     print("Done!")
 

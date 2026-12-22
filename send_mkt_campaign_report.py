@@ -61,6 +61,8 @@ def _row(opp: dict, instance_url: str, tint: bool = False) -> dict:
 
 def render_individual_report(opps: list[dict], instance_url: str, owner_name: str) -> tuple[str, str]:
     """Render HTML email for one sales rep. Returns (subject, html)."""
+    opps = theme.escape_values(opps)
+    owner_name = theme.escape_values(owner_name)
     today = date.today().strftime("%B %d, %Y")
     stale = [o for o in opps if _is_stale(o)]
     subject = f"MKT Campaign Follow-Up — {today} ({len(opps)} opportunities)"
@@ -155,7 +157,7 @@ def main():
 
     sent = 0
     failed = 0
-    for owner_email in sorted(target_owners):
+    for n, owner_email in enumerate(sorted(target_owners), 1):
         owner_opps = opps_by_owner[owner_email]
         owner_name = theme.get_nested(owner_opps[0], "Owner", "Name") or "there"
 
@@ -169,11 +171,12 @@ def main():
             recipients = [owner_email]
             send_cc = cc
 
-        print(f"Sending {len(owner_opps)} opps report for {owner_name} to {', '.join(recipients)}...")
+        print(f"Sending {len(owner_opps)} opps report {n} of {len(target_owners)}...")
         try:
             email_sender.send_report(subject, html, recipients, cc=send_cc if send_cc else None)
         except Exception as e:
-            print(f"Failed to send to {', '.join(recipients)}: {e!r}")
+            # Run output is not private: leave out addresses and the error text, which can hold them
+            print(f"Failed to send report {n} of {len(target_owners)}: {type(e).__name__} {getattr(e, 'status_code', '')}")
             failed += 1
             continue
         sent += 1

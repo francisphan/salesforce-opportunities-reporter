@@ -22,6 +22,8 @@ def render_report(
     owner_name: str,
 ) -> tuple[str, str]:
     """Return (subject, html_body) for a personalized report email."""
+    opportunities = theme.escape_values(opportunities)
+    owner_name = theme.escape_values(owner_name)
     stale = [o for o in opportunities if o.get("_is_stale")]
     count = len(opportunities)
     subject = f"Weekly Opportunity Report - {report_date} ({count} opportunities)"
